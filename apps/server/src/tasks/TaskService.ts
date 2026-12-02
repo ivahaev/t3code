@@ -408,14 +408,26 @@ const make = Effect.gen(function* () {
     return yield* save({ ...task, archivedAt: null });
   }, serialized);
 
-  /** `origin/<default branch>`, the base every task worktree diffs against. */
+  /**
+   * The base every task worktree diffs against: `origin/<default branch>` when the project has
+   * that remote, else the local default branch, so repositories without a remote still start.
+   */
   const defaultBaseRef = Effect.fn("TaskService.defaultBaseRef")(function* (projectId: ProjectId) {
     const project = yield* projects.getById(projectId).pipe(Effect.orElseSucceed(Option.none));
     if (Option.isNone(project)) return "origin/main";
+    const cwd = project.value.workspaceRoot;
     const branch = yield* git
-      .resolveDefaultBranchName(project.value.workspaceRoot, "origin")
+      .resolveDefaultBranchName(cwd, "origin")
       .pipe(Effect.orElseSucceed(() => null));
-    return `origin/${branch ?? "main"}`;
+    const names = [...new Set([...(branch === null ? [] : [branch]), "main", "master"])];
+    const candidates = [...names.map((name) => `origin/${name}`), ...names];
+    for (const candidate of candidates) {
+      const exists = yield* git
+        .hasCommit({ cwd, refName: candidate })
+        .pipe(Effect.orElseSucceed(() => false));
+      if (exists) return candidate;
+    }
+    return "HEAD";
   });
 
   // The thread lookup and the git call run before the write lock, so they do not hold up writes.

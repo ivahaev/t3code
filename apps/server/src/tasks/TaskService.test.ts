@@ -67,6 +67,8 @@ interface LaunchControl {
   /** Local branches besides `main`. */
   localBranches?: ReadonlyArray<string>;
   checkoutFails?: boolean;
+  /** Refs that do not resolve to a commit, as in a repository without a remote. */
+  missingRefs?: ReadonlyArray<string>;
 }
 
 /** Domain events the task service hears; tests offer the ones they need. */
@@ -141,6 +143,8 @@ const makeTestLayer = (control: LaunchControl = {}) => {
         NodeServices.layer,
         Layer.mock(GitWorkflowService.GitWorkflowService)({
           resolveDefaultBranchName: () => Effect.succeed("main"),
+          hasCommit: (input) =>
+            Effect.succeed(!(control.missingRefs ?? []).includes(input.refName)),
           listLocalBranchNames: () => Effect.succeed(["main", ...(control.localBranches ?? [])]),
           createWorktree: (input) =>
             control.checkoutFails
@@ -342,6 +346,24 @@ it("resolveTaskProjects marks projects missing from the environment unavailable"
     { projectId: p1, available: true },
     { projectId: p2, available: false },
   ]);
+});
+
+it.effect("start bases the worktree on the local default branch when there is no remote", () => {
+  const { layer, launches } = makeTestLayer({
+    missingRefs: ["origin/main", "origin/master", "main"],
+  });
+  return Effect.gen(function* () {
+    const tasks = yield* TaskService.TaskService;
+    const task = yield* newTask("Без удалённого");
+    const started = yield* tasks.start({
+      id: task.id,
+      commandId: CommandId.make("start-local"),
+      ...launchOptions,
+    });
+    const strategy = launches[0]!.workspaceStrategy;
+    assert.strictEqual(strategy.type === "worktree" ? strategy.baseRef : null, "master");
+    assert.strictEqual(started.task.worktrees[0]!.baseRef, "master");
+  }).pipe(Effect.provide(layer));
 });
 
 it.effect(
